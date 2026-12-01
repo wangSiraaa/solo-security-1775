@@ -7,13 +7,17 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from . import controller
+from . import lending
 from .errors import CtlError, PowerCut
 from .packages import verify_package
 from .report import (
     format_all_markdown,
+    format_bound,
+    format_ledger,
     format_machine_report,
     format_overview,
     format_shift_records,
+    format_trial_boots,
     shift_rows,
 )
 from .store import Store
@@ -215,6 +219,184 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# Lending (seal-clip) commands
+# --------------------------------------------------------------------------- #
+def _load_lending(store: Store) -> Dict[str, Any]:
+    try:
+        return store.load_lending()
+    except FileNotFoundError as exc:
+        raise CtlError(str(exc)) from exc
+
+
+def _save_lending(store: Store, env: Dict[str, Any]) -> None:
+    store.save_lending(env)
+
+
+def _run_lending(args, action) -> int:  # type: ignore[no-untyped-def]
+    store = _store(args)
+    env = _load_lending(store)
+    try:
+        result = action(env)
+    except ValueError as exc:
+        raise CtlError(str(exc)) from exc
+    _save_lending(store, env)
+    if args.json:
+        _print_json(result)
+    else:
+        _print_lending_result(result, args)
+    return 0
+
+
+def cmd_lending_init(args: argparse.Namespace) -> int:
+    store = _store(args)
+    state = _load_state(store)
+    stock = json.loads(args.stock) if args.stock else None
+    env = lending.build_lending(state, stock=stock)
+    _save_lending(store, env)
+    if args.json:
+        _print_json(lending.ledger(env))
+    else:
+        print(format_ledger(lending.ledger(env)))
+    return 0
+
+
+def cmd_lending_bound(args: argparse.Namespace) -> int:
+    store = _store(args)
+    env = _load_lending(store)
+    explain = lending.explain_bound(env, args.group)
+    if args.json:
+        _print_json(explain)
+    else:
+        print(format_bound(explain))
+    return 0
+
+
+def cmd_lending_ledger(args: argparse.Namespace) -> int:
+    store = _store(args)
+    env = _load_lending(store)
+    entry = lending.ledger(env, group=args.group)
+    if args.json:
+        _print_json(entry)
+    else:
+        print(format_ledger(entry))
+    return 0
+
+
+def cmd_lending_request(args: argparse.Namespace) -> int:
+    return _run_lending(
+        args,
+        lambda env: lending.request(env, args.group, args.spec, args.count, flow=args.flow, slip=args.slip),
+    )
+
+
+def cmd_lending_issue(args: argparse.Namespace) -> int:
+    return _run_lending(args, lambda env: lending.issue(env, args.slip))
+
+
+def cmd_lending_release(args: argparse.Namespace) -> int:
+    return _run_lending(args, lambda env: lending.release(env, args.group))
+
+
+def cmd_lending_evidence(args: argparse.Namespace) -> int:
+    store = _store(args)
+    env = _load_lending(store)
+    evidence = _load_json_file(args.input)
+    try:
+        report = lending.apply_evidence(env, evidence)
+    except ValueError as exc:
+        raise CtlError(str(exc)) from exc
+    _save_lending(store, env)
+    if args.json:
+        _print_json(report)
+    else:
+        _print_evidence(report)
+    return 0
+
+
+def cmd_lending_register(args: argparse.Namespace) -> int:
+    store = _store(args)
+    env = _load_lending(store)
+    route = _load_json_file(args.route)
+    step = lending.register_step(env, args.step, args.reader_digest, route, version=args.version)
+    _save_lending(store, env)
+    if args.json:
+        _print_json(step)
+    else:
+        print(f"✅ 已在役登记工序签单 {args.step}（骨架 {' '.join(lending.route_topology(route))}）。")
+    return 0
+
+
+def cmd_lending_open(args: argparse.Namespace) -> int:
+    store = _store(args)
+    env = _load_lending(store)
+    held = json.loads(args.held) if args.held else {}
+    try:
+        record = lending.open_case(env, args.group, held=held, note=args.note)
+    except ValueError as exc:
+        raise CtlError(str(exc)) from exc
+    _save_lending(store, env)
+    if args.json:
+        _print_json(record)
+    else:
+        print(f"✅ {args.group} 已开案，已借在手 {held}。")
+    return 0
+
+
+def cmd_lending_boots(args: argparse.Namespace) -> int:
+    store = _store(args)
+    env = _load_lending(store)
+    if args.json:
+        boots = env.get("trial_boots", {})
+        if args.group:
+            boots = {args.group: boots.get(args.group, [])}
+        _print_json({"trial_boots": boots})
+    else:
+        print(format_trial_boots(env, args.group))
+    return 0
+
+
+def _print_lending_result(result: Dict[str, Any], args: argparse.Namespace) -> None:
+    decision = result.get("decision")
+    if decision is None and result.get("released"):
+        decision = "released"
+    icon = {
+        "approved": "✅",
+        "issued": "📦",
+        "suspended": "⏸️",
+        "supplement": "🕯️",
+        "released": "↩️",
+    }.get(decision, "•")
+    print(f"{icon} 决定: {decision}")
+    if result.get("cause"):
+        print(f"   原因分类: {result['cause']}")
+    if result.get("reason"):
+        print(f"   {result['reason']}")
+    if result.get("slip"):
+        print(f"   借据: {result['slip']}")
+    if result.get("order"):
+        print(f"   见证次序: {' → '.join(result['order'])}")
+    if result.get("peak"):
+        print(f"   峰值: {result['peak']}")
+    if result.get("upper_limit"):
+        print(f"   担保上界: {result['upper_limit']}")
+    if result.get("blocking_specs"):
+        print(f"   卡住的规格: {result['blocking_specs']}")
+    if result.get("missing_evidence"):
+        print(f"   留待补证: {result['missing_evidence']}")
+    if result.get("returned"):
+        print(f"   归还: {result['returned']}")
+
+
+def _print_evidence(report: Dict[str, Any]) -> None:
+    print(f"🧾 已应用 {report['group']} 的设备证据")
+    print(f"   选定步骤: {report.get('step_selected') or '—'}；实际接班摘要: {report.get('reader_digest')}")
+    for warning in report.get("warnings", []):
+        print(f"   - [{warning['issue']}] {warning.get('note')}")
+    for slipped in report.get("suspended_slips", []):
+        print(f"   - 借据 {slipped['slip']} 因 {slipped['cause']} 暂缓/留待补证")
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     state = _load_state(_store(args))
     if args.json:
@@ -322,6 +504,67 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", help="显示三机总览")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_status)
+
+    # ---- seal-clip lending -------------------------------------------------
+    p = sub.add_parser("lending-init", help="按当前控制器状态初始化封夹领夹业务")
+    p.add_argument("--stock", help='实存规格 JSON，例如 {"S": 4}；默认 {"S": 4}')
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_init)
+
+    p = sub.add_parser("bound", help="为经手组写明每个规格的总占用上界、峰值路径和来源试启")
+    p.add_argument("group")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_bound)
+
+    p = sub.add_parser("ledger", aliases=["book"], help="封夹员当班台账（可按案调出）")
+    p.add_argument("--group", default=None, help="只显示某个在办组")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_ledger)
+
+    p = sub.add_parser("request", help="预记一次增领/移交请求；先出见证次序，暂不动夹")
+    p.add_argument("group")
+    p.add_argument("spec")
+    p.add_argument("count", type=int)
+    p.add_argument("--flow", choices=["in", "out"], default="in", help="in=增领给组；out=按既有借据移交外库")
+    p.add_argument("--slip", default=None, help="复用/重提既有借据号；重复提交同一借据不再扣夹")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_request)
+
+    p = sub.add_parser("issue", help="按已预记借据真的发夹；仅当见证次序仍安全才发出")
+    p.add_argument("slip")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_issue)
+
+    p = sub.add_parser("release", help="结案归还；归还后可重议")
+    p.add_argument("group")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_release)
+
+    p = sub.add_parser("evidence", help="应用一次设备证据（试启/旧版走法/合成设备）")
+    p.add_argument("input", help="证据 JSON 文件")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_evidence)
+
+    p = sub.add_parser("register-step", help="在役登记一份工序签单（规格走法 DAG）")
+    p.add_argument("step")
+    p.add_argument("--reader-digest", required=True)
+    p.add_argument("--route", required=True, help="走法 JSON 文件")
+    p.add_argument("--version", default="v1")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_register)
+
+    p = sub.add_parser("open-case", help="为某机器开案并登记已借在手")
+    p.add_argument("group")
+    p.add_argument("--held", help='已借在手 JSON，例如 {"S": 1}')
+    p.add_argument("--note", default="")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_open)
+
+    p = sub.add_parser("boot-records", aliases=["trial-records"],
+                       help="照查单机启动记录（含旧版试启）")
+    p.add_argument("group", nargs="?")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_lending_boots)
 
     p = sub.add_parser("show", aliases=["explain", "records"], help="按机器号解释最终启动了什么")
     p.add_argument("machine")

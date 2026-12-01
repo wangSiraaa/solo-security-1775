@@ -1,0 +1,11 @@
+{
+  "group": "M3",
+  "synthetic": true,
+  "reader_digest": "sha256:synthetic-two-spec-device",
+  "receipt": "SYN-M3-0001",
+  "slot": "b",
+  "generation": 6,
+  "result": "pass",
+  "topology": ["S>s0", "s0->sA,sB", "sA->", "sB->"],
+  "note": "合成设备：两个规格，有岔路"
+}

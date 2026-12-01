@@ -238,6 +238,58 @@ python3 -m museum_update show M3
 
 完整实际输出见 `records/acceptance-demo.md`。
 
+## 封夹领夹业务（lending）
+
+在更新控制器之上，仓库还模拟了一项**封夹领夹**业务，状态单独持久化在
+`<state-dir>/lending-state.json`，与控制器状态并存。它的核心规则是：
+
+- 每个**在办组**（按机器号）在结案前保留已领的封夹，结案时统一返还；
+- 每组获准使用哪份**有向无环走法**，由**实际接班的读件组件摘要**决定：
+  现役（active）槽已获准且为 good；**非现役的预装槽不算证据，会被忽略**；
+- 走法每条边记“该步追加占用的规格和只数”；每个规格的**总占用上界** =
+  从开案算起、沿任一最大路径可达到的最大占用，**已借在手的也计算在内**；
+  不同规格即使走不同最大路径，也按**分项峰值**单独承保；
+- 缺在役版本的工序签单时，该组**留待补证**（`supplement`）；
+- 封夹员管理实存、借据、已办请求和临时增借。**预记增领**后必须能排出一种
+  让全部在办组依次拿齐各自担保上界并结案的次序，才可真的发夹；
+- **库存够眼下这一只仍可能卡死后续**（死锁）、**已经超额**、**现货不足**、
+  **按既有借据移交外库**都分别归类，绝不把一种原因冒充成另一种；
+- 归还/退回后允许重议；**重复提交同一借据不再扣夹**（幂等）；
+- 见证次序或卡住各组的规格留在当班台账里，可按案调出；旧版单机启动记录可照查。
+
+常用命令（全局参数 `--state-dir` 放在子命令前）：
+
+```bash
+# 初始化领夹业务（小柜一款夹共四只，甲乙各持一只）
+python3 -m museum_update --state-dir /tmp/lab lending-init --stock '{"S": 4}'
+
+# 经手组的总占用上界、峰值路径、来源试启（含已借在手、分项承保）
+python3 -m museum_update --state-dir /tmp/lab bound M1
+
+# 当班台账（见证次序、借据、事件；可按 --group 调出某案）
+python3 -m museum_update --state-dir /tmp/lab ledger
+
+# 预记增领 / 移交外库；先出见证次序，暂不动夹
+python3 -m museum_update --state-dir /tmp/lab request M1 S 1
+python3 -m museum_update --state-dir /tmp/lab request M1 S 1 --flow out --slip existing-out
+
+# 按预记借据真的发夹（仅当次序仍安全）
+python3 -m museum_update --state-dir /tmp/lab issue slip:...
+
+# 结案归还，之后允许重议
+python3 -m museum_update --state-dir /tmp/lab release M2
+
+# 应用设备证据：旧版走法重生成 / 合成设备
+python3 -m museum_update --state-dir /tmp/lab evidence inputs/lending-old-v5.json
+
+# 照查单机启动记录（含旧版）
+python3 -m museum_update --state-dir /tmp/lab boot-records M2
+```
+
+实际办理的完整故事线（甲再领一只、乙先结案、旧版长路暂缓、外库移交暂缓、
+合成设备两规格岔路）见 [`records/lending-demo.md`](records/lending-demo.md)，
+由 `scripts/lending_demo.py` 实际执行生成。
+
 ## 发布包结构
 
 ```text

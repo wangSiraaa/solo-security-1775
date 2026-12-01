@@ -27,6 +27,7 @@ class Store:
         self.state_path = self.root / "controller-state.json"
         self.journal_path = self.root / "journal.jsonl"
         self.slots_root = self.root / "slots"
+        self.lending_path = self.root / "lending-state.json"
 
     def ensure_dirs(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -61,6 +62,31 @@ class Store:
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
+
+    # ------------------------------------------------------------------ #
+    # Lending (seal-clip) durable state, kept beside the controller state.
+    # ------------------------------------------------------------------ #
+    def lending_exists(self) -> bool:
+        return self.lending_path.is_file()
+
+    def load_lending(self) -> Dict[str, Any]:
+        if not self.lending_exists():
+            raise FileNotFoundError(
+                f"尚未初始化领夹业务: {self.lending_path}; 请先运行 `python -m museum_update lending-init`"
+            )
+        return json.loads(self.lending_path.read_text(encoding="utf-8"))
+
+    def save_lending(self, env: Dict[str, Any]) -> None:
+        self.ensure_dirs()
+        env["saved_at"] = utc_now()
+        tmp = self.lending_path.with_name(self.lending_path.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(env, fh, ensure_ascii=False, indent=2, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.lending_path)
+        self._fsync_directory(self.root)
 
     @staticmethod
     def _fsync_directory(path: Path) -> None:

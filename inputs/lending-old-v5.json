@@ -1,0 +1,18 @@
+{
+  "group": "M2",
+  "reader_digest": "sha256:cd06575c7e7d4ed3fb012613d4715eb92dcc49d2b50b553aef3bbf6cc5b18516",
+  "result": "pass",
+  "receipt": "R-M2-OLD-V5",
+  "old_version": true,
+  "note": "乙机试启回到旧版；已备案长路末尾多需一只",
+  "topology": ["S>y0", "y0->y1,yLong", "y1->", "yLong->yend", "yend->"],
+  "route": {
+    "start": "y0",
+    "steps": {
+      "y0": {"adds": {"S": 1}, "next": ["y1", "yLong"]},
+      "y1": {"adds": {}, "next": []},
+      "yLong": {"adds": {"S": 1}, "next": ["yend"]},
+      "yend": {"adds": {"S": 1}, "next": []}
+    }
+  }
+}

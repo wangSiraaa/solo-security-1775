@@ -204,3 +204,122 @@ def format_all_markdown(state: Dict[str, Any]) -> str:
     parts.append(format_shift_records(state))
     parts.append("```")
     return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# Seal-clip lending reports
+# --------------------------------------------------------------------------- #
+def _fmt_specs(mapping: Optional[Dict[str, Any]]) -> str:
+    if not mapping:
+        return "—"
+    return " ".join(f"{spec}:{value}" for spec, value in sorted(mapping.items()))
+
+
+def format_trial_boots(env: Dict[str, Any], group: Optional[str] = None) -> str:
+    """Queryable per-machine boot records, including old-version trials."""
+    lines = ["# 单机启动记录（含旧版）", ""]
+    groups = sorted(env.get("machines", {})) if not group else [group]
+    for gid in groups:
+        current = _current_reader(env, gid)
+        machine = env.get("machines", {}).get(gid, {})
+        lines.append(f"## {gid}（{machine.get('label', gid)}）")
+        lines.append(f"- 当前实际接班组件摘要: {current or '无'}")
+        receipts = machine.get("receipts", [])
+        if receipts:
+            lines.append("- 控制器开机回执:")
+            for r in receipts:
+                lines.append(
+                    f"  - 回执={r.get('receipt_id') or '—'} 槽={r.get('slot') or '—'} "
+                    f"代次={r.get('generation')} 类型={r.get('kind') or '—'} 结果={r.get('result')}"
+                    + (f" 备注={r['note']}" if r.get("note") else "")
+                )
+        boots = env.get("trial_boots", {}).get(gid, [])
+        if boots:
+            lines.append("- 领夹业务登记的设备证据试启:")
+            for boot in boots:
+                version = "旧版 / old" if boot.get("old_version") else "在役 / current"
+                lines.append(
+                    f"  - 班{boot['shift']} 回执={boot.get('receipt') or '—'} 结果={boot.get('result') or '—'} "
+                    f"摘要={boot.get('reader_digest') or '—'} 版本={version} 选定步骤={boot.get('step_selected') or '—'}"
+                    + (f" 备注={boot['note']}" if boot.get("note") else "")
+                )
+        if not receipts and not boots:
+            lines.append("- 尚无可查的试启记录")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _current_reader(env: Dict[str, Any], group: str) -> Optional[str]:
+    from . import lending
+
+    machine = env.get("machines", {}).get(group)
+    return lending.successor_reader_digest(machine) if machine else None
+
+
+def format_bound(explain: Dict[str, Any]) -> str:
+    lines = [f"# {explain['group']}（{explain.get('label')}）总占用上界", ""]
+    if explain.get("error"):
+        lines.append(f"- ⚠️ {explain['error']}")
+        lines.append(f"- 实际接班组件摘要: {explain.get('reader_digest') or '无'}")
+        lines.append(f"- 在役签单步骤: {explain.get('step') or '—'}")
+        lines.append(f"- 已借在手: {_fmt_specs(explain.get('held'))}")
+        if explain.get("ignored_preinstalled"):
+            lines.append(f"- 已忽略的非现役预装槽: {', '.join(explain['ignored_preinstalled'])}")
+        return "\n".join(lines)
+    lines.append(f"- 实际接班组件摘要: {explain.get('reader_digest')}")
+    lines.append(f"- 在役签单步骤: {explain.get('step')}")
+    lines.append(f"- 来源试启回执: {explain.get('trial_receipt') or '—'}")
+    lines.append(f"- 已借在手: {_fmt_specs(explain.get('held'))}")
+    if explain.get("ignored_preinstalled"):
+        lines.append(f"- 已按“实际接班摘要”忽略的非现役预装槽: {', '.join(explain['ignored_preinstalled'])}")
+    lines.append(f"- 各规格总占用上界（分项承保）: {_fmt_specs(explain.get('upper_limit'))}")
+    lines.append("")
+    lines.append("## 每个规格：上界 / 达到该数的路径 / 来自哪次试启")
+    for spec, info in sorted(explain.get("specs", {}).items()):
+        path = " → ".join(info.get("peak_path") or [])
+        lines.append(
+            f"- 规格 {spec}: 上界 {info['upper_limit']}（路径峰值 {info['route_peak']}，"
+            f"已借在手 {info['held']}）；路径 `{path}`，于步骤 `{info.get('initiating_borrow')}` 达到；"
+            f"来自试启回执 {info.get('from_trial_receipt') or '—'}；"
+            f"{'分项独立承保' if info.get('underwritten_separately') else ''}"
+        )
+    return "\n".join(lines)
+
+
+def format_ledger(entry: Dict[str, Any]) -> str:
+    lines = [
+        "# 封夹员当班台账",
+        "",
+        f"- 班点: 第 {entry['shift']} 班",
+        f"- 实存: {_fmt_specs(entry['stock'])}；移交外库: {_fmt_specs(entry.get('external'))}；"
+        f"各组在手: {_fmt_specs(entry.get('held_by_spec'))}；可用: {_fmt_specs(entry.get('available'))}",
+        f"- 见证次序（全部在办组依次拿齐上界并结案）: "
+        f"{' → '.join(entry['feasibility']['order']) if entry['feasibility']['order'] else '暂无可行次序'}"
+        f"；峰值 {_fmt_specs(entry['feasibility'].get('peak'))}",
+        f"- 当前可行性: {entry['feasibility']['status']}",
+    ]
+    if entry["feasibility"].get("blocking_specs"):
+        lines.append(f"- 卡住各组的规格: {_fmt_specs({s: s for s in entry['feasibility']['blocking_specs']})}")
+    if entry["feasibility"].get("missing_evidence"):
+        lines.append(f"- 留待补证（缺在役签单）: {', '.join(entry['feasibility']['missing_evidence'])}")
+    lines.append("")
+    lines.append("| 组 | 状态 | 签单步骤 | 已借在手 | 担保上界 | 借据 |")
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    for row in entry["groups"]:
+        lines.append(
+            f"| {row['group']} | {row['status']} | {row.get('step') or '—'} | {_fmt_specs(row.get('held'))} | "
+            f"{_fmt_specs(row.get('upper_limit')) if not row.get('awaiting_evidence') else '留待补证'} | "
+            f"{row.get('slip') or '—'} |"
+        )
+    if entry["tickets"]:
+        lines += ["", "## 借据与请求", "", "| 借据 | 组 | 方向 | 规格 | 只数 | 状态 | 班 |", "| --- | --- | --- | --- | --- | --- | --- |"]
+        for t in entry["tickets"]:
+            lines.append(
+                f"| {t['slip'][:19]}… | {t['group']} | {t['flow']} | {t['spec']} | {t['count']} | {t['status']} | {t['shift']} |"
+            )
+    if entry.get("events"):
+        lines += ["", "## 当班事件", ""]
+        for event in entry["events"]:
+            detail = " ".join(f"{k}={v}" for k, v in event.items() if k in ("slip", "cause", "order", "peak", "returned"))
+            lines.append(f"- 班{event['shift']} [{event['kind']}] {event.get('group') or '-'} {detail}".rstrip())
+    return "\n".join(lines)
